@@ -293,8 +293,8 @@ async function setStatus(status, ref) {
   if (!status) die('a status is required');
   const task = await findTask(ref);
   await api('PUT', '/task/status/' + task.id, { status });
-  logActivity({ action: 'status', card: ticketId(task), status });
   const projects = await resolveProjects();
+  logActivity({ action: 'status', card: ticketId(task, projects), status });
   console.log(ticketId(task, projects) + ' → ' + status);
 }
 
@@ -471,8 +471,8 @@ async function main() {
       const text = pos.slice(1).join(' ').trim();
       if (!text) die('usage: kcard note [PROJ-12] "text"');
       await api('POST', '/comment/' + task.id, { content: text });
-      logActivity({ action: 'note', card: ticketId(task) });
       const projects = await resolveProjects();
+      logActivity({ action: 'note', card: ticketId(task, projects) });
       console.log('noted on ' + ticketId(task, projects));
       break;
     }
@@ -480,8 +480,9 @@ async function main() {
       if (!pos[0] || !pos[1]) die('usage: kcard pr PROJ-12 <pull-request-url>');
       const task = await findTask(pos[0]);
       await api('POST', '/external-link/task/' + task.id, { url: pos[1], resourceType: 'pull_request' });
-      logActivity({ action: 'pr', card: ticketId(task) });
-      console.log('linked pull request to ' + ticketId(task));
+      const projects = await resolveProjects();
+      logActivity({ action: 'pr', card: ticketId(task, projects) });
+      console.log('linked pull request to ' + ticketId(task, projects));
       break;
     }
     case 'use': {
