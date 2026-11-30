@@ -1,0 +1,536 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * kcard — a small terminal client for Kaneo (https://kaneo.app).
+ *
+ * One command per step, so a card can stay in sync with real work:
+ *
+ *   kcard new "Title" [-p project] [-d "why this change exists"] [-s to-do]
+ *   kcard start|review|done [PROJ-12]     move the current card
+ *   kcard status PROJ-12 in-review        any column slug
+ *   kcard note [PROJ-12] "text"           append a comment
+ *   kcard pr PROJ-12 <pull-request-url>   link the pull request
+ *   kcard use PROJ-12 | current | show PROJ-12
+ *   kcard list [-p project] [--all]
+ *
+ * The helper also speaks to Claude Code hooks:
+ *
+ *   kcard hook-session-start   print the active card as session context
+ *   kcard hook-stop            ask for a card update when files changed
+ *
+ * Configuration (first match wins): environment, ~/.config/kcard/config.json.
+ *   KCARD_API        http://127.0.0.1:8480/api
+ *   KCARD_ORIGIN     origin of KCARD_API
+ *   KCARD_TOKEN      session token, skips sign-in
+ *   KCARD_EMAIL      sign-in email
+ *   KCARD_PASSWORD   sign-in password
+ *   KCARD_WORKSPACE  workspace id or slug
+ *   KCARD_PROJECT    default project name or slug
+ *   KCARD_HOME       state directory (default ~/.config/kcard)
+ *
+ * MIT license. Not affiliated with Kaneo.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
+
+const VERSION = '0.1.0';
+const HOME = os.homedir();
+const KCARD_HOME = process.env.KCARD_HOME || path.join(HOME, '.config', 'kcard');
+const CONFIG_FILE = path.join(KCARD_HOME, 'config.json');
+const SESSION = path.join(KCARD_HOME, 'session');
+const ACTIVITY = path.join(KCARD_HOME, 'activity.jsonl');
+
+function die(msg) {
+  console.error('kcard: ' + msg);
+  process.exit(1);
+}
+
+function loadConfig() {
+  let file = {};
+  try {
+    file = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+  } catch (_) {}
+  const api = process.env.KCARD_API || file.api || 'http://127.0.0.1:8480/api';
+  let origin = process.env.KCARD_ORIGIN || file.origin;
+  if (!origin) {
+    try {
+      origin = new URL(api).origin;
+    } catch (_) {
+      origin = 'http://127.0.0.1:8480';
+    }
+  }
+  return {
+    api: api.replace(/\/+$/, ''),
+    origin,
+    token: process.env.KCARD_TOKEN || file.token || '',
+    email: process.env.KCARD_EMAIL || file.email || '',
+    password: process.env.KCARD_PASSWORD || file.password || '',
+    workspace: process.env.KCARD_WORKSPACE || file.workspaceId || file.workspace || '',
+    project: process.env.KCARD_PROJECT || file.project || '',
+  };
+}
+
+const CFG = loadConfig();
+
+let TOKEN = null;
+let WORKSPACE = null;
+let PROJECTS = null;
+
+async function request(method, p, body, token, retry = true) {
+  const headers = { Origin: CFG.origin };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let r;
+  try {
+    r = await fetch(CFG.api + p, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    die('cannot reach ' + CFG.api + ' (' + (e.message || e) + ')');
+  }
+  if (r.status === 401 && retry && token) {
+    TOKEN = await login();
+    return request(method, p, body, TOKEN, false);
+  }
+  const text = await r.text();
+  let j = null;
+  try {
+    j = text ? JSON.parse(text) : null;
+  } catch (_) {
+    j = text;
+  }
+  if (!r.ok) die(method + ' ' + p + ' → HTTP ' + r.status + ' ' + String(text).slice(0, 200));
+  return j;
+}
+
+async function login() {
+  if (!CFG.email || !CFG.password) {
+    die(
+      'no session and no credentials. Put email and password in ' +
+        CONFIG_FILE +
+        ' (mode 600), or set KCARD_EMAIL and KCARD_PASSWORD, or set KCARD_TOKEN.'
+    );
+  }
+  const r = await fetch(CFG.api + '/auth/sign-in/email', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: CFG.origin },
+    body: JSON.stringify({ email: CFG.email, password: CFG.password }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.token) {
+    die('sign-in failed: HTTP ' + r.status + ' ' + JSON.stringify(j).slice(0, 160));
+  }
+  try {
+    fs.mkdirSync(KCARD_HOME, { recursive: true });
+    fs.writeFileSync(SESSION, JSON.stringify({ token: j.token, at: Date.now() }), { mode: 0o600 });
+  } catch (_) {}
+  return j.token;
+}
+
+function cachedToken() {
+  if (CFG.token) return CFG.token;
+  try {
+    const j = JSON.parse(fs.readFileSync(SESSION, 'utf8'));
+    if (j.token && Date.now() - j.at < 6 * 24 * 3600 * 1000) return j.token;
+  } catch (_) {}
+  return null;
+}
+
+async function api(method, p, body) {
+  if (!TOKEN) TOKEN = cachedToken() || (await login());
+  return request(method, p, body, TOKEN);
+}
+
+async function resolveWorkspace() {
+  if (WORKSPACE) return WORKSPACE;
+  const list = await api('GET', '/workspace');
+  const all = Array.isArray(list) ? list : [];
+  if (!all.length) die('this account has no workspace');
+  const want = String(CFG.workspace || '').toLowerCase();
+  WORKSPACE = want
+    ? all.find((w) => w.id === CFG.workspace || String(w.slug).toLowerCase() === want) || all[0]
+    : all[0];
+  return WORKSPACE;
+}
+
+async function resolveProjects() {
+  if (PROJECTS) return PROJECTS;
+  const ws = await resolveWorkspace();
+  const list = await api('GET', '/project?workspaceId=' + encodeURIComponent(ws.id));
+  PROJECTS = Array.isArray(list) ? list : [];
+  return PROJECTS;
+}
+
+function repoRootAt(dir) {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: dir || process.cwd(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch (_) {
+    return null;
+  }
+}
+
+function repoRoot() {
+  return repoRootAt(process.cwd());
+}
+
+async function findProject(name) {
+  const all = await resolveProjects();
+  if (!name) return null;
+  const want = String(name).toLowerCase();
+  return (
+    all.find((p) => p.id === name) ||
+    all.find((p) => String(p.name).toLowerCase() === want) ||
+    all.find((p) => String(p.slug).toLowerCase() === want) ||
+    null
+  );
+}
+
+async function defaultProject() {
+  const root = repoRoot();
+  if (root) {
+    const p = await findProject(path.basename(root));
+    if (p) return p;
+  }
+  if (CFG.project) {
+    const p = await findProject(CFG.project);
+    if (p) return p;
+  }
+  return null;
+}
+
+function currentFile(dir) {
+  const root = repoRootAt(dir) || repoRoot();
+  return root ? path.join(root, '.kaneo', 'current') : path.join(KCARD_HOME, 'current');
+}
+
+function readCurrent(dir) {
+  try {
+    return fs.readFileSync(currentFile(dir), 'utf8').trim().split('\n')[0] || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeCurrent(ticket) {
+  const f = currentFile();
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, ticket + '\n');
+}
+
+function logActivity(entry) {
+  try {
+    fs.mkdirSync(KCARD_HOME, { recursive: true });
+    fs.appendFileSync(
+      ACTIVITY,
+      JSON.stringify(Object.assign({ at: new Date().toISOString(), repo: repoRoot() || process.cwd() }, entry)) + '\n'
+    );
+  } catch (_) {}
+}
+
+function recentActivity(sinceMs) {
+  try {
+    return fs
+      .readFileSync(ACTIVITY, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch (_) {
+          return null;
+        }
+      })
+      .filter((e) => e && Date.parse(e.at) >= sinceMs);
+  } catch (_) {
+    return [];
+  }
+}
+
+function ticketId(task, projects) {
+  if (!task) return '?';
+  const p = (projects || PROJECTS || []).find((x) => x.id === task.projectId);
+  return (p ? p.slug : '?') + '-' + task.number;
+}
+
+async function findTask(ref) {
+  if (!ref) ref = readCurrent();
+  if (!ref) die('no card given and no current card (kcard use PROJ-12, or kcard new "Title")');
+  if (/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(ref)) {
+    return api('GET', '/task/by-ticket-id/' + encodeURIComponent(ref));
+  }
+  return api('GET', '/task/' + encodeURIComponent(ref));
+}
+
+async function show(task) {
+  const projects = await resolveProjects();
+  console.log(ticketId(task, projects).padEnd(8) + ' [' + task.status + '] ' + task.title);
+}
+
+function parseArgs(argv) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-p' || a === '--project') flags.project = argv[++i];
+    else if (a === '-d' || a === '--desc') flags.desc = argv[++i];
+    else if (a === '-s' || a === '--status') flags.status = argv[++i];
+    else if (a === '--all') flags.all = true;
+    else pos.push(a);
+  }
+  return { pos, flags };
+}
+
+async function setStatus(status, ref) {
+  if (!status) die('a status is required');
+  const task = await findTask(ref);
+  await api('PUT', '/task/status/' + task.id, { status });
+  logActivity({ action: 'status', card: ticketId(task), status });
+  const projects = await resolveProjects();
+  console.log(ticketId(task, projects) + ' → ' + status);
+}
+
+function treeHash(root) {
+  try {
+    const out = execFileSync('git', ['-C', root, 'status', '--porcelain'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return crypto.createHash('sha1').update(out).digest('hex');
+  } catch (_) {
+    return '';
+  }
+}
+
+function readStdin() {
+  try {
+    return JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
+  } catch (_) {
+    return {};
+  }
+}
+
+async function hookSessionStart() {
+  const input = readStdin();
+  const root = repoRootAt(input.cwd) || repoRoot();
+  if (root) {
+    const marker = path.join(root, '.kaneo', 'session');
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ sessionId: input.session_id || '', at: Date.now(), base: treeHash(root) }));
+  }
+  try {
+    const ref = readCurrent(input.cwd);
+    if (!ref) {
+      console.log(
+        'Kaneo: no active card. Create one before you change files: `kcard new "<title>"`. ' +
+          'Every change needs one card; the pull request links to it.'
+      );
+      return;
+    }
+    const task = await findTask(ref);
+    const projects = await resolveProjects();
+    console.log(
+      'Kaneo: active card ' + ticketId(task, projects) + ' — "' + task.title + '" [' + task.status + ']. ' +
+        'Record decisions and evidence with `kcard note`. Move the card to in-review when the pull ' +
+        'request opens, and to done after the merge.'
+    );
+  } catch (e) {
+    console.log('Kaneo: board not reachable (' + String((e && e.message) || e).slice(0, 80) + '). Do not block work on it.');
+  }
+}
+
+async function hookStop() {
+  let input = {};
+  try {
+    input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
+  } catch (_) {}
+  if (input.stop_hook_active) return;
+  const root = repoRootAt(input.cwd) || repoRoot();
+  if (!root) return;
+
+  const markerFile = path.join(root, '.kaneo', 'session');
+  let since = null;
+  let base = null;
+  try {
+    const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+    since = marker.at || null;
+    base = marker.base || null;
+  } catch (_) {}
+  if (since === null) return;
+  if (base !== null && treeHash(root) === base) return;
+
+  const guard = path.join(root, '.kaneo', 'stop-guard-' + (input.session_id || 'default'));
+  if (fs.existsSync(guard)) return;
+  if (recentActivity(since).some((e) => e.repo === root)) return;
+
+  const ref = readCurrent(input.cwd);
+  const hint = ref
+    ? 'Run: kcard note ' + ref + ' "<what changed and why>"   (or kcard done ' + ref + ' if the work is finished).'
+    : 'Run: kcard new "<title>" -d "<why this change exists>", then finish.';
+  fs.mkdirSync(path.dirname(guard), { recursive: true });
+  fs.writeFileSync(guard, String(Date.now()));
+  process.stdout.write(
+    JSON.stringify({
+      decision: 'block',
+      reason:
+        'Kaneo tracking: this session changed files but did not update a card. ' +
+        hint +
+        ' Do not describe the work again; just record it.',
+    })
+  );
+}
+
+const HELP = `kcard ${VERSION} — Kaneo cards from the terminal
+
+  kcard new "Title" [-p project] [-d "description"] [-s to-do]
+  kcard start|review|done [PROJ-12]
+  kcard status PROJ-12 in-review
+  kcard note [PROJ-12] "text"
+  kcard pr PROJ-12 <pull-request-url>
+  kcard use PROJ-12    kcard current    kcard show PROJ-12
+  kcard list [-p project] [--all]
+
+Environment: KCARD_API, KCARD_ORIGIN, KCARD_TOKEN, KCARD_EMAIL,
+KCARD_PASSWORD, KCARD_WORKSPACE, KCARD_PROJECT, KCARD_HOME.
+Config: ~/.config/kcard/config.json`;
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const { pos, flags } = parseArgs(rest);
+
+  switch (cmd) {
+    case 'new': {
+      const title = pos.join(' ').trim();
+      if (!title) die('usage: kcard new "Title" [-p project] [-d description] [-s status]');
+      let project;
+      if (flags.project) {
+        project = await findProject(flags.project);
+        if (!project) die('unknown project ' + flags.project);
+      } else {
+        project = await defaultProject();
+        if (!project) die('no project found; pass one with -p <name> (kcard projects lists them)');
+      }
+      const task = await api('POST', '/task/' + project.id, {
+        title,
+        description: flags.desc || '',
+        priority: 'no-priority',
+        status: flags.status || 'to-do',
+      });
+      const projects = await resolveProjects();
+      writeCurrent(ticketId(task, projects));
+      logActivity({ action: 'new', card: ticketId(task, projects) });
+      console.log(ticketId(task, projects) + '  ' + title);
+      break;
+    }
+    case 'projects': {
+      for (const p of await resolveProjects()) console.log(String(p.slug).padEnd(8) + ' ' + p.name);
+      break;
+    }
+    case 'list': {
+      let project;
+      if (flags.project) {
+        project = await findProject(flags.project);
+        if (!project) die('unknown project ' + flags.project);
+      } else {
+        project = await defaultProject();
+        if (!project) die('no project found; pass one with -p <name>');
+      }
+      const out = await api('GET', '/task/tasks/' + project.id + '?limit=100');
+      const cols = (out && out.data && out.data.columns) || [];
+      for (const col of cols) {
+        const tasks = col.tasks || [];
+        if (!flags.all && !tasks.length) continue;
+        console.log('\n' + (col.name || col.slug) + ' (' + tasks.length + ')');
+        for (const t of tasks) console.log('  ' + ticketId(t, [project]).padEnd(8) + ' ' + t.title);
+      }
+      break;
+    }
+    case 'start':
+      await setStatus('in-progress', pos[0]);
+      break;
+    case 'review':
+      await setStatus('in-review', pos[0]);
+      break;
+    case 'done':
+      await setStatus('done', pos[0]);
+      break;
+    case 'status':
+      if (!pos[0] || !pos[1]) die('usage: kcard status PROJ-12 in-review');
+      await setStatus(pos[1], pos[0]);
+      break;
+    case 'note': {
+      const task = await findTask(pos[0]);
+      const text = pos.slice(1).join(' ').trim();
+      if (!text) die('usage: kcard note [PROJ-12] "text"');
+      await api('POST', '/comment/' + task.id, { content: text });
+      logActivity({ action: 'note', card: ticketId(task) });
+      const projects = await resolveProjects();
+      console.log('noted on ' + ticketId(task, projects));
+      break;
+    }
+    case 'pr': {
+      if (!pos[0] || !pos[1]) die('usage: kcard pr PROJ-12 <pull-request-url>');
+      const task = await findTask(pos[0]);
+      await api('POST', '/external-link/task/' + task.id, { url: pos[1], resourceType: 'pull_request' });
+      logActivity({ action: 'pr', card: ticketId(task) });
+      console.log('linked pull request to ' + ticketId(task));
+      break;
+    }
+    case 'use': {
+      const task = await findTask(pos[0]);
+      const projects = await resolveProjects();
+      writeCurrent(ticketId(task, projects));
+      logActivity({ action: 'use', card: ticketId(task, projects) });
+      console.log('current card: ' + ticketId(task, projects) + ' — ' + task.title);
+      break;
+    }
+    case 'current': {
+      const task = await findTask(readCurrent());
+      const projects = await resolveProjects();
+      console.log(ticketId(task, projects) + '  ' + task.title);
+      break;
+    }
+    case 'show': {
+      const task = await findTask(pos[0]);
+      const projects = await resolveProjects();
+      console.log(ticketId(task, projects) + '  ' + task.title);
+      console.log('status: ' + task.status + '   priority: ' + task.priority);
+      if (task.description) console.log('\n' + task.description);
+      try {
+        const comments = await api('GET', '/comment/' + task.id);
+        const list = Array.isArray(comments) ? comments : (comments && comments.data) || [];
+        for (const c of list.slice(-5)) console.log('\n· ' + String(c.content || '').slice(0, 500));
+      } catch (_) {}
+      break;
+    }
+    case 'hook-session-start':
+      await hookSessionStart();
+      break;
+    case 'hook-stop':
+      await hookStop();
+      break;
+    case 'version':
+    case '--version':
+    case '-v':
+      console.log('kcard ' + VERSION);
+      break;
+    case undefined:
+    case 'help':
+    case '--help':
+    case '-h':
+      console.log(HELP);
+      break;
+    default:
+      die('unknown command ' + cmd + '\n\n' + HELP);
+  }
+}
+
+main().catch((e) => die((e && e.message) || String(e)));
