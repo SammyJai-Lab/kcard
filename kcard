@@ -261,6 +261,10 @@ function ticketId(task, projects) {
   return (p ? p.slug : '?') + '-' + task.number;
 }
 
+function looksLikeRef(s) {
+  return /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(s) || /^[a-z0-9]{16,}$/.test(s);
+}
+
 async function findTask(ref) {
   if (!ref) ref = readCurrent();
   if (!ref) die('no card given and no current card (kcard use PROJ-12, or kcard new "Title")');
@@ -471,8 +475,10 @@ async function main() {
       await setStatus(pos[1], pos[0]);
       break;
     case 'note': {
-      const task = await findTask(pos[0]);
-      const text = pos.slice(1).join(' ').trim();
+      let ref = null;
+      if (pos.length && looksLikeRef(pos[0])) ref = pos.shift();
+      const task = await findTask(ref);
+      const text = pos.join(' ').trim();
       if (!text) die('usage: kcard note [PROJ-12] "text"');
       await api('POST', '/comment/' + task.id, { content: text });
       logActivity({ action: 'note', card: ticketId(task) });
