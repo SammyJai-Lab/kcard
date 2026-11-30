@@ -304,7 +304,11 @@ function treeHash(root) {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    return crypto.createHash('sha1').update(out).digest('hex');
+    // Ignore our own state directory, so writing the session marker can never
+    // make the tree look dirty (it is untracked in repositories that do not
+    // list .kaneo/ in .gitignore).
+    const lines = out.split('\n').filter((l) => !l.includes('.kaneo/'));
+    return crypto.createHash('sha1').update(lines.join('\n')).digest('hex');
   } catch (_) {
     return '';
   }
