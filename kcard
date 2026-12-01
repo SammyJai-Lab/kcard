@@ -355,6 +355,18 @@ async function hookSessionStart() {
   }
 }
 
+async function boardUp() {
+  try {
+    const r = await fetch(CFG.api + '/health', {
+      headers: { Origin: CFG.origin },
+      signal: AbortSignal.timeout(3000),
+    });
+    return r.ok;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function hookStop() {
   let input = {};
   try {
@@ -378,6 +390,8 @@ async function hookStop() {
   const guard = path.join(root, '.kaneo', 'stop-guard-' + (input.session_id || 'default'));
   if (fs.existsSync(guard)) return;
   if (recentActivity(since).some((e) => e.repo === root)) return;
+  // Never block a session on a board that cannot be reached. Ask again next time.
+  if (!(await boardUp())) return;
 
   const ref = readCurrent(input.cwd);
   const hint = ref
