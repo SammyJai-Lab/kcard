@@ -30,6 +30,11 @@ chmod +x ~/.local/bin/kcard
 
 Make sure `~/.local/bin` is on your `PATH`.
 
+The command above installs the latest code on `main`. To pin a version, replace
+`main` in the URL with a release tag. The tags are listed at
+https://github.com/SammyJai-Lab/kcard/tags. Check the installed version with
+`kcard version`.
+
 ## Configure
 
 Create `~/.config/kcard/config.json` and set mode 600:
