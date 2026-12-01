@@ -375,7 +375,9 @@ async function hookStop() {
   if (since === null) return;
   if (base !== null && treeHash(root) === base) return;
 
-  const guard = path.join(root, '.kaneo', 'stop-guard-' + (input.session_id || 'default'));
+  // Without a session id, the start time of the session marker still tells sessions apart.
+  const key = input.session_id || String(since);
+  const guard = path.join(root, '.kaneo', 'stop-guard-' + key);
   if (fs.existsSync(guard)) return;
   if (recentActivity(since).some((e) => e.repo === root)) return;
 
