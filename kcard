@@ -288,6 +288,7 @@ function parseArgs(argv) {
     else if (a === '-d' || a === '--desc') flags.desc = argv[++i];
     else if (a === '-s' || a === '--status') flags.status = argv[++i];
     else if (a === '--all') flags.all = true;
+    else if (a === '-t' || a === '--title') flags.title = argv[++i];
     else pos.push(a);
   }
   return { pos, flags };
@@ -474,6 +475,31 @@ async function main() {
       if (!pos[0] || !pos[1]) die('usage: kcard status PROJ-12 in-review');
       await setStatus(pos[1], pos[0]);
       break;
+    case 'edit': {
+      if (flags.title === undefined && flags.desc === undefined) {
+        die('usage: kcard edit [PROJ-12] [-t "new title"] [-d "new description"]');
+      }
+      let ref = null;
+      if (pos.length && /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(pos[0])) ref = pos[0];
+      const task = await findTask(ref);
+      if (flags.title !== undefined) {
+        // The update endpoint needs the whole task, so send the current values with the new title.
+        await api('PUT', '/task/' + task.id, {
+          title: flags.title,
+          priority: task.priority,
+          status: task.status,
+          projectId: task.projectId,
+          position: task.position || 0,
+        });
+      }
+      if (flags.desc !== undefined) {
+        await api('PUT', '/task/description/' + task.id, { description: flags.desc });
+      }
+      const projects = await resolveProjects();
+      logActivity({ action: 'edit', card: ticketId(task, projects) });
+      console.log('edited ' + ticketId(task, projects));
+      break;
+    }
     case 'note': {
       let ref = null;
       if (pos.length && looksLikeRef(pos[0])) ref = pos.shift();
