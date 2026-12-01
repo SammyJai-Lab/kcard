@@ -288,6 +288,8 @@ function parseArgs(argv) {
     else if (a === '-d' || a === '--desc') flags.desc = argv[++i];
     else if (a === '-s' || a === '--status') flags.status = argv[++i];
     else if (a === '--all') flags.all = true;
+    else if (a === '--no-pr') flags.noPr = true;
+    else if (a === '--force') flags.force = true;
     else pos.push(a);
   }
   return { pos, flags };
@@ -300,6 +302,19 @@ async function setStatus(status, ref) {
   const projects = await resolveProjects();
   logActivity({ action: 'status', card: ticketId(task, projects), status });
   console.log(ticketId(task, projects) + ' → ' + status);
+}
+
+// Returns MERGED, OPEN or CLOSED from GitHub, or null when gh cannot tell.
+function pullRequestState(url) {
+  try {
+    return execFileSync('gh', ['pr', 'view', url, '--json', 'state', '-q', '.state'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch (_) {
+    console.error('kcard: could not read the pull request state (is gh installed and logged in?)');
+    return null;
+  }
 }
 
 function treeHash(root) {
@@ -467,9 +482,21 @@ async function main() {
     case 'review':
       await setStatus('in-review', pos[0]);
       break;
-    case 'done':
+    case 'done': {
+      const task = await findTask(pos[0]);
+      if (!flags.noPr) {
+        const links = await api('GET', '/external-link/task/' + task.id);
+        const linkList = Array.isArray(links) ? links : (links && links.data) || [];
+        const pr = linkList.find((l) => l.resourceType === 'pull_request');
+        if (!pr) die('no pull request linked. Run kcard pr first, or pass --no-pr for work without a pull request.');
+        const state = pullRequestState(pr.url);
+        if (state && state !== 'MERGED' && !flags.force) {
+          die('the pull request is ' + state + '. Merge it first, or pass --force.');
+        }
+      }
       await setStatus('done', pos[0]);
       break;
+    }
     case 'status':
       if (!pos[0] || !pos[1]) die('usage: kcard status PROJ-12 in-review');
       await setStatus(pos[1], pos[0]);
