@@ -461,6 +461,39 @@ async function main() {
       }
       break;
     }
+    case 'check': {
+      let project;
+      if (flags.project) {
+        project = await findProject(flags.project);
+        if (!project) die('unknown project ' + flags.project);
+      } else {
+        project = await defaultProject();
+        if (!project) die('no project found; pass one with -p <name>');
+      }
+      const out = await api('GET', '/task/tasks/' + project.id + '?limit=100');
+      const cols = (out && out.data && out.data.columns) || [];
+      const problems = [];
+      for (const col of cols) {
+        for (const t of col.tasks || []) {
+          if (t.status === 'to-do') continue;
+          const id = ticketId(t, [project]);
+          const comments = await api('GET', '/comment/' + t.id);
+          const noteList = Array.isArray(comments) ? comments : (comments && comments.data) || [];
+          if (!noteList.length) problems.push(id + '  no notes      ' + t.title);
+          if (t.status === 'in-review' || t.status === 'done') {
+            const links = await api('GET', '/external-link/task/' + t.id);
+            const linkList = Array.isArray(links) ? links : (links && links.data) || [];
+            if (!linkList.some((l) => l.resourceType === 'pull_request')) {
+              problems.push(id + '  no PR link    ' + t.title);
+            }
+          }
+        }
+      }
+      if (!problems.length) console.log('all active cards have notes, and review and done cards have a PR link');
+      else for (const p of problems) console.log(p);
+      process.exitCode = problems.length ? 1 : 0;
+      break;
+    }
     case 'start':
       await setStatus('in-progress', pos[0]);
       break;
