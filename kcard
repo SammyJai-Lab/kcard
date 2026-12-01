@@ -396,15 +396,26 @@ async function hookStop() {
   );
 }
 
+// One table drives the help text, so a new command shows up in it.
+const COMMANDS = [
+  ['new "Title" [-p project] [-d text] [-s status]', 'create a card and make it current'],
+  ['start|review|done [PROJ-12]', 'move a card to in-progress, in-review or done'],
+  ['status PROJ-12 in-review', 'move a card to any column'],
+  ['note [PROJ-12] "text"', 'add a note; the current card when no id is given'],
+  ['pr PROJ-12 <pull-request-url>', 'link a pull request to a card'],
+  ['use PROJ-12', 'make a card the current card'],
+  ['current', 'show the current card'],
+  ['show PROJ-12', 'show a card and its last notes'],
+  ['list [-p project] [--all]', 'show the columns and their cards'],
+  ['projects', 'list the projects in the workspace'],
+  ['version', 'print the version'],
+  ['hook-session-start', 'Claude Code hook: print the active card'],
+  ['hook-stop', 'Claude Code hook: ask for a card update when files changed'],
+];
+
 const HELP = `kcard ${VERSION} — Kaneo cards from the terminal
 
-  kcard new "Title" [-p project] [-d "description"] [-s to-do]
-  kcard start|review|done [PROJ-12]
-  kcard status PROJ-12 in-review
-  kcard note [PROJ-12] "text"
-  kcard pr PROJ-12 <pull-request-url>
-  kcard use PROJ-12    kcard current    kcard show PROJ-12
-  kcard list [-p project] [--all]
+${COMMANDS.map(([usage, what]) => '  kcard ' + usage.padEnd(48) + what).join('\n')}
 
 Environment: KCARD_API, KCARD_ORIGIN, KCARD_TOKEN, KCARD_EMAIL,
 KCARD_PASSWORD, KCARD_WORKSPACE, KCARD_PROJECT, KCARD_HOME.
