@@ -288,6 +288,8 @@ function parseArgs(argv) {
     else if (a === '-d' || a === '--desc') flags.desc = argv[++i];
     else if (a === '-s' || a === '--status') flags.status = argv[++i];
     else if (a === '--all') flags.all = true;
+    else if (a === '--slug') flags.slug = argv[++i];
+    else if (a === '--icon') flags.icon = argv[++i];
     else pos.push(a);
   }
   return { pos, flags };
@@ -439,6 +441,21 @@ async function main() {
       break;
     }
     case 'projects': {
+      if (pos[0] === 'new') {
+        const name = pos.slice(1).join(' ').trim();
+        if (!name || !flags.slug) die('usage: kcard projects new "Name" --slug KEY [--icon 📦]');
+        if (!/^[A-Za-z][A-Za-z0-9]{1,7}$/.test(flags.slug)) die('the slug must be 2 to 8 letters or digits, starting with a letter');
+        const ws = await resolveWorkspace();
+        const project = await api('POST', '/project', {
+          name,
+          workspaceId: ws.id,
+          icon: flags.icon || '📁',
+          slug: flags.slug.toUpperCase(),
+        });
+        PROJECTS = null;
+        console.log(String(project.slug).padEnd(8) + ' ' + project.name);
+        break;
+      }
       for (const p of await resolveProjects()) console.log(String(p.slug).padEnd(8) + ' ' + p.name);
       break;
     }
