@@ -207,17 +207,26 @@ async function defaultProject() {
   return null;
 }
 
-function currentFile(dir) {
+// The current card is per checkout, or per session when KCARD_SESSION is set.
+// Two sessions in one repository then keep their own cards.
+function currentFile(dir, session) {
   const root = repoRootAt(dir) || repoRoot();
-  return root ? path.join(root, '.kaneo', 'current') : path.join(KCARD_HOME, 'current');
+  const base = root ? path.join(root, '.kaneo') : KCARD_HOME;
+  const key = session || process.env.KCARD_SESSION;
+  return path.join(base, key ? 'current-' + key : 'current');
 }
 
-function readCurrent(dir) {
+function readOne(f) {
   try {
-    return fs.readFileSync(currentFile(dir), 'utf8').trim().split('\n')[0] || null;
+    return fs.readFileSync(f, 'utf8').trim().split('\n')[0] || null;
   } catch (_) {
     return null;
   }
+}
+
+function readCurrent(dir, session) {
+  const key = session || process.env.KCARD_SESSION;
+  return (key && readOne(currentFile(dir, key))) || readOne(currentFile(dir));
 }
 
 function writeCurrent(ticket) {
@@ -335,7 +344,7 @@ async function hookSessionStart() {
     fs.writeFileSync(marker, JSON.stringify({ sessionId: input.session_id || '', at: Date.now(), base: treeHash(root) }));
   }
   try {
-    const ref = readCurrent(input.cwd);
+    const ref = readCurrent(input.cwd, input.session_id);
     if (!ref) {
       console.log(
         'Kaneo: no active card. Create one before you change files: `kcard new "<title>"`. ' +
@@ -379,7 +388,7 @@ async function hookStop() {
   if (fs.existsSync(guard)) return;
   if (recentActivity(since).some((e) => e.repo === root)) return;
 
-  const ref = readCurrent(input.cwd);
+  const ref = readCurrent(input.cwd, input.session_id);
   const hint = ref
     ? 'Run: kcard note ' + ref + ' "<what changed and why>"   (or kcard done ' + ref + ' if the work is finished).'
     : 'Run: kcard new "<title>" -d "<why this change exists>", then finish.';
