@@ -480,9 +480,13 @@ async function main() {
       const task = await findTask(ref);
       const text = pos.join(' ').trim();
       if (!text) die('usage: kcard note [PROJ-12] "text"');
-      await api('POST', '/comment/' + task.id, { content: text });
+      // Every note names its author, so the board shows which agent or session wrote it.
+      const author = process.env.KCARD_AGENT || 'unknown agent';
+      const session = process.env.KCARD_SESSION || '';
+      const stamp = '[' + author + (session ? ' · session ' + session : '') + '] ';
+      await api('POST', '/comment/' + task.id, { content: stamp + text });
       const projects = await resolveProjects();
-      logActivity({ action: 'note', card: ticketId(task, projects) });
+      logActivity({ action: 'note', card: ticketId(task, projects), author, session });
       console.log('noted on ' + ticketId(task, projects));
       break;
     }
