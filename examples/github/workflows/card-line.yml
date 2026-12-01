@@ -1,0 +1,24 @@
+name: Card line
+
+# Fails a pull request to main when its body has no Card line.
+# Copy this file to .github/workflows/ in your repository.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  card:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a Card line
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if printf '%s\n' "$BODY" | grep -Eq '^Card: [A-Za-z][A-Za-z0-9]*-[0-9]+$'; then
+            echo "Card line found."
+          else
+            echo "::error::Add a line such as 'Card: KEY-12' to the pull request body."
+            exit 1
+          fi
