@@ -68,6 +68,7 @@ function loadConfig() {
     token: process.env.KCARD_TOKEN || file.token || '',
     email: process.env.KCARD_EMAIL || file.email || '',
     password: process.env.KCARD_PASSWORD || file.password || '',
+    keychain: process.env.KCARD_KEYCHAIN || file.keychain || '',
     workspace: process.env.KCARD_WORKSPACE || file.workspaceId || file.workspace || '',
     project: process.env.KCARD_PROJECT || file.project || '',
   };
@@ -108,8 +109,22 @@ async function request(method, p, body, token, retry = true) {
   return j;
 }
 
+// macOS only: reads the password stored with
+//   security add-generic-password -s <service> -a <email> -w
+function keychainPassword(service, account) {
+  try {
+    return execFileSync('security', ['find-generic-password', '-s', service, '-a', account, '-w'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch (_) {
+    return '';
+  }
+}
+
 async function login() {
-  if (!CFG.email || !CFG.password) {
+  const password = CFG.password || (CFG.keychain && keychainPassword(CFG.keychain, CFG.email)) || '';
+  if (!CFG.email || !password) {
     die(
       'no session and no credentials. Put email and password in ' +
         CONFIG_FILE +
@@ -119,7 +134,7 @@ async function login() {
   const r = await fetch(CFG.api + '/auth/sign-in/email', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: CFG.origin },
-    body: JSON.stringify({ email: CFG.email, password: CFG.password }),
+    body: JSON.stringify({ email: CFG.email, password }),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.token) {
