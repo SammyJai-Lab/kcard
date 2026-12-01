@@ -265,6 +265,21 @@ function looksLikeRef(s) {
   return /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(s) || /^[a-z0-9]{16,}$/.test(s);
 }
 
+// Reads every page of a project board and merges the pages by column.
+async function boardColumns(project) {
+  const first = await api('GET', '/task/tasks/' + project.id + '?limit=100&page=1');
+  const pages = (first && first.pagination && first.pagination.totalPages) || 1;
+  const byslug = new Map();
+  for (let page = 1; page <= pages; page++) {
+    const out = page === 1 ? first : await api('GET', '/task/tasks/' + project.id + '?limit=100&page=' + page);
+    for (const col of (out && out.data && out.data.columns) || []) {
+      if (!byslug.has(col.slug)) byslug.set(col.slug, { name: col.name, slug: col.slug, tasks: [] });
+      byslug.get(col.slug).tasks.push(...(col.tasks || []));
+    }
+  }
+  return [...byslug.values()];
+}
+
 async function findTask(ref) {
   if (!ref) ref = readCurrent();
   if (!ref) die('no card given and no current card (kcard use PROJ-12, or kcard new "Title")');
@@ -451,8 +466,7 @@ async function main() {
         project = await defaultProject();
         if (!project) die('no project found; pass one with -p <name>');
       }
-      const out = await api('GET', '/task/tasks/' + project.id + '?limit=100');
-      const cols = (out && out.data && out.data.columns) || [];
+      const cols = await boardColumns(project);
       for (const col of cols) {
         const tasks = col.tasks || [];
         if (!flags.all && !tasks.length) continue;
