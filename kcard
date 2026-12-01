@@ -488,6 +488,9 @@ async function main() {
     }
     case 'pr': {
       if (!pos[0] || !pos[1]) die('usage: kcard pr PROJ-12 <pull-request-url>');
+      if (!/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/.test(pos[1])) {
+        die('the link must be a GitHub pull request, like https://github.com/owner/repo/pull/12');
+      }
       const task = await findTask(pos[0]);
       await api('POST', '/external-link/task/' + task.id, { url: pos[1], resourceType: 'pull_request' });
       const projects = await resolveProjects();
