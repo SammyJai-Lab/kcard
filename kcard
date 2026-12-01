@@ -261,8 +261,13 @@ function ticketId(task, projects) {
   return (p ? p.slug : '?') + '-' + task.number;
 }
 
-function looksLikeRef(s) {
-  return /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(s) || /^[a-z0-9]{16,}$/.test(s);
+// A first word is a card id only when its prefix is a real project slug.
+// "STE-100 is the rule" stays a note on the current card.
+async function isRef(s) {
+  const m = /^([A-Za-z][A-Za-z0-9]*)-(\d+)$/.exec(s);
+  if (!m) return /^[a-z0-9]{16,}$/.test(s);
+  const projects = await resolveProjects();
+  return projects.some((p) => String(p.slug).toLowerCase() === m[1].toLowerCase());
 }
 
 async function findTask(ref) {
@@ -288,6 +293,7 @@ function parseArgs(argv) {
     else if (a === '-d' || a === '--desc') flags.desc = argv[++i];
     else if (a === '-s' || a === '--status') flags.status = argv[++i];
     else if (a === '--all') flags.all = true;
+    else if (a === '--on') flags.on = argv[++i];
     else pos.push(a);
   }
   return { pos, flags };
@@ -475,8 +481,8 @@ async function main() {
       await setStatus(pos[1], pos[0]);
       break;
     case 'note': {
-      let ref = null;
-      if (pos.length && looksLikeRef(pos[0])) ref = pos.shift();
+      let ref = flags.on || null;
+      if (!ref && pos.length && (await isRef(pos[0]))) ref = pos.shift();
       const task = await findTask(ref);
       const text = pos.join(' ').trim();
       if (!text) die('usage: kcard note [PROJ-12] "text"');
